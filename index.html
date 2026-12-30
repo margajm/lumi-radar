@@ -3,11 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-GIPKgqEMopjR6T2ZiG3bGNbw3Y6viC7ocTufrrYdYnE='; style-src 'sha256-HB1k2FwqB1IwTKAwgmYeTWsZbUwin+IEMh5o4y9dkTs=' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-rD8RGJRQAuacbA/65qwIBkWeTlgMeAlN8E2hnXJenmU='; style-src 'sha256-3eJqUDVkME2RvU1a6dff0b8HlVuvZpufcERSyIBJENE=' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>Lumi Radar: pedidos de sistemas</title>
-<meta name="claude:search" content="Lumi Radar ordena publicaciones donde alguien busca un proveedor de ERP, CRM u otro sistema. Se pegan o importan los posts, se filtran por tipo, país y estado, se anotan y se descarga una copia. No entra a LinkedIn por su cuenta ni envía mensajes.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap">
 <style>
 :root{--ink:#17132b;--mut:#575370;--bg:#f3f3f7;--violet:#5b3df5;--violet-d:#4a2fd6;--line:#e2e0ec;--sky:#dcf1ff;color-scheme:light}
@@ -90,6 +89,7 @@ textarea.field{resize:vertical;line-height:1.55;font-weight:500}
   .editor{position:static;max-width:none;max-height:none}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.main>.box{flex:none}
 </style>
 </head>
 <body>
@@ -436,6 +436,85 @@ var ICONS = {bunny:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     noBtn.focus();
   }
 
+  /* ── robot: trae resultados.json de tu repositorio privado, con una llave de solo lectura ── */
+  var ROBOT_KEY = 'lumi-radar-robot';
+  var GONE_KEY = 'lumi-radar-borrados';
+  var syncing = false;
+  function pref(key, fallback) {
+    try { return JSON.parse(localStorage.getItem(key)) || fallback; } catch (e) { return fallback; }
+  }
+  function keep(key, value) {
+    try {
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (e) { toast('Este navegador no deja guardar.'); return false; }
+  }
+  function robot() { var r = pref(ROBOT_KEY, null); return r && r.repo && r.llave ? r : null; }
+  function goneKeys(p) { return [p.enlace, p.texto.slice(0, 200)].filter(Boolean); }
+  /* Lo que borras no vuelve con la siguiente traída del robot. */
+  function forget(list) {
+    var gone = pref(GONE_KEY, []);
+    list.forEach(function (p) { gone = gone.concat(goneKeys(p)); });
+    keep(GONE_KEY, gone.slice(-3000));
+  }
+  function sync(silent) {
+    var r = robot();
+    if (!r || syncing) return;
+    syncing = true;
+    fetch('https://api.github.com/repos/' + r.repo + '/contents/resultados.json', {
+      cache: 'no-store',
+      headers: { Accept: 'application/vnd.github.raw+json', Authorization: 'Bearer ' + r.llave }
+    }).then(function (res) {
+      if (res.status === 404) throw new Error('Todavía no hay resultados, o la llave no ve ese repositorio.');
+      if (res.status === 401 || res.status === 403) throw new Error('GitHub no aceptó la llave. Puede haber vencido.');
+      if (!res.ok) throw new Error('GitHub respondió con un error. Prueba más tarde.');
+      return res.text();
+    }).then(function (body) {
+      var gone = new Set(pref(GONE_KEY, []));
+      var list = R.parseFile('resultados.json', body).filter(function (raw) {
+        var p = R.toPost(raw);
+        return p && !goneKeys(p).some(function (k) { return gone.has(k); });
+      });
+      var result = R.merge(posts, list);
+      if (result.added) {
+        posts = result.list;
+        save();
+        if (view.section === 'posts') render();
+        toast(plural(result.added, 'pedido nuevo del robot', 'pedidos nuevos del robot'));
+      } else if (!silent) toast('El robot no tiene pedidos nuevos.');
+    }).catch(function (e) {
+      toast(e instanceof TypeError ? 'No se pudo llegar a GitHub.' : e.message);
+    }).then(function () { syncing = false; });
+  }
+  function robotBox() {
+    var r = robot();
+    if (inClaude) return null;
+    if (r) {
+      return h('div', { class: 'panel box' },
+        h('h2', { text: 'Robot conectado' }),
+        h('p', { class: 'sub', text: 'Lee ' + r.repo + ' cada vez que abres la página.' }),
+        h('div', { class: 'row' },
+          button('Traer ahora', 'primary', function () { sync(false); }),
+          button('Desconectar', 'ghost', function () { keep(ROBOT_KEY, null); render(); toast('Llave borrada de este navegador'); })));
+    }
+    var repo = h('input', { class: 'field', placeholder: 'usuario/repositorio', autocomplete: 'off' });
+    var llave = h('input', { class: 'field', type: 'password', placeholder: 'github_pat_...', autocomplete: 'off' });
+    return h('div', { class: 'panel box' },
+      h('h2', { text: 'Conectar el robot' }),
+      h('p', { class: 'sub', text: 'Usa una llave de GitHub que solo pueda leer el repositorio del robot. Se guarda en este navegador.' }),
+      field('Repositorio del robot', repo),
+      field('Llave de solo lectura', llave),
+      h('div', { class: 'row' }, button('Conectar', 'primary', function () {
+        var name = repo.value.trim(), key = llave.value.trim();
+        if (!/^[\w.-]+\/[\w.-]+$/.test(name)) return toast('Escribe el repositorio como usuario/repositorio.');
+        if (!/^github_pat_\w+$/.test(key)) return toast('La llave debe empezar con github_pat_');
+        if (!keep(ROBOT_KEY, { repo: name, llave: key })) return;
+        render();
+        sync(false);
+      })));
+  }
+
   /* ── guardado en este navegador ── */
   var warned = false;
   function read() {
@@ -577,6 +656,7 @@ var ICONS = {bunny:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       field('Notas', h('textarea', { class: 'field', rows: 3, value: p.notas, oninput: function (e) { set('notas', e.target.value, false); } })),
       h('div', { class: 'row end' }, button('Eliminar', 'ghost small danger', function () {
         ask('¿Eliminar este post?', p.titulo, 'Eliminar', function () {
+          forget([p]);
           posts = posts.filter(function (x) { return x.id !== p.id; });
           view.selected = '';
           save();
@@ -589,6 +669,7 @@ var ICONS = {bunny:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       return [
         header('Pedidos', 'Todavía no hay posts guardados'),
         dropZone('Importa tu archivo de posts', 'Suelta aquí un archivo .json o .csv, o toca para elegirlo'),
+        robotBox(),
         h('div', { class: 'row' }, button('Pegar un post', 'primary', function () { go('agregar'); }))
       ];
     }
@@ -608,7 +689,9 @@ var ICONS = {bunny:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     }));
     function refilter(key, value) { view[key] = value; view.page = 0; render(); }
     return [
-      header('Pedidos', plural(posts.length, 'post guardado', 'posts guardados'), button('Agregar post', 'primary small', function () { go('agregar'); })),
+      header('Pedidos', plural(posts.length, 'post guardado', 'posts guardados'), h('div', { class: 'row' },
+        robot() ? button('Traer del robot', 'ghost small', function () { sync(false); }) : null,
+        button('Agregar post', 'primary small', function () { go('agregar'); }))),
       h('div', { class: 'filters' },
         h('input', { class: 'field', id: 'q', type: 'search', placeholder: 'Buscar en el texto', 'aria-label': 'Buscar en el texto', value: view.q,
           oninput: function (e) {
@@ -741,6 +824,7 @@ var ICONS = {bunny:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     var day = new Date().toISOString().slice(0, 10);
     return [
       header('Copia y datos', plural(posts.length, 'post guardado', 'posts guardados') + ' en este navegador'),
+      robotBox(),
       h('div', { class: 'split' },
         h('div', { class: 'panel box' },
           h('h2', { text: 'Descargar' }),
@@ -756,6 +840,7 @@ var ICONS = {bunny:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
           h('p', { class: 'sub', text: 'Quita todos los posts de este navegador.' }),
           h('div', { class: 'row' }, button('Borrar todo', 'ghost danger', function () {
             ask('¿Borrar los ' + posts.length + ' posts?', 'No se puede deshacer. Descarga una copia antes si la quieres.', 'Borrar todo', function () {
+              forget(posts);
               posts = [];
               save();
               render();
@@ -788,6 +873,7 @@ var ICONS = {bunny:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     render();
   }
   if (hot && hot.ready) hot.ready(start); else start(hot && hot.data);
+  if (!inClaude) sync(true);
   /* La vista previa privada trae los ejemplos en un archivo aparte. La versión publicada no lo lleva. */
   if (stored === null && inClaude) {
     fetch('ejemplos.json').then(function (res) { return res.ok ? res.text() : ''; }).then(function (body) {
