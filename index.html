@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-rD8RGJRQAuacbA/65qwIBkWeTlgMeAlN8E2hnXJenmU='; style-src 'sha256-3eJqUDVkME2RvU1a6dff0b8HlVuvZpufcERSyIBJENE=' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-vxX52QHE9BVsaFTjCKgeeqV4kNks5MfbKj8zcTrybMk='; style-src 'sha256-3eJqUDVkME2RvU1a6dff0b8HlVuvZpufcERSyIBJENE=' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.github.com; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
 <title>Lumi Radar: pedidos de sistemas</title>
@@ -458,17 +458,24 @@ var ICONS = {bunny:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     list.forEach(function (p) { gone = gone.concat(goneKeys(p)); });
     keep(GONE_KEY, gone.slice(-3000));
   }
+  function github(path, options) {
+    var r = robot();
+    var o = Object.assign({ cache: 'no-store' }, options || {});
+    o.headers = Object.assign({ Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + r.llave }, o.headers || {});
+    return fetch('https://api.github.com/repos/' + r.repo + path, o).then(function (res) {
+      if (res.status === 401) throw new Error('GitHub no aceptó la llave. Puede haber vencido.');
+      if (res.status === 403) throw new Error('A la llave le falta un permiso, o GitHub pide esperar un rato.');
+      if (res.status === 404) throw new Error('No se encontró. Revisa el repositorio y que la llave lo vea.');
+      if (!res.ok) throw new Error('GitHub respondió con un error. Prueba más tarde.');
+      return res;
+    });
+  }
+  function problem(e) { toast(e instanceof TypeError ? 'No se pudo llegar a GitHub.' : e.message); }
   function sync(silent) {
     var r = robot();
-    if (!r || syncing) return;
+    if (!r || syncing) return Promise.resolve(0);
     syncing = true;
-    fetch('https://api.github.com/repos/' + r.repo + '/contents/resultados.json', {
-      cache: 'no-store',
-      headers: { Accept: 'application/vnd.github.raw+json', Authorization: 'Bearer ' + r.llave }
-    }).then(function (res) {
-      if (res.status === 404) throw new Error('Todavía no hay resultados, o la llave no ve ese repositorio.');
-      if (res.status === 401 || res.status === 403) throw new Error('GitHub no aceptó la llave. Puede haber vencido.');
-      if (!res.ok) throw new Error('GitHub respondió con un error. Prueba más tarde.');
+    return github('/contents/resultados.json', { headers: { Accept: 'application/vnd.github.raw+json' } }).then(function (res) {
       return res.text();
     }).then(function (body) {
       var gone = new Set(pref(GONE_KEY, []));
@@ -483,9 +490,47 @@ var ICONS = {bunny:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
         if (view.section === 'posts') render();
         toast(plural(result.added, 'pedido nuevo del robot', 'pedidos nuevos del robot'));
       } else if (!silent) toast('El robot no tiene pedidos nuevos.');
+      return result.added;
     }).catch(function (e) {
-      toast(e instanceof TypeError ? 'No se pudo llegar a GitHub.' : e.message);
-    }).then(function () { syncing = false; });
+      if (!silent) problem(e);
+      return 0;
+    }).then(function (n) { syncing = false; return n; });
+  }
+
+  /* Lanza el robot, espera a que termine y trae lo nuevo. */
+  var searching = false;
+  var POLL_MS = 5000;
+  function pause() { return new Promise(function (ok) { setTimeout(ok, POLL_MS); }); }
+  function lastRun() {
+    return github('/actions/workflows/buscar.yml/runs?per_page=1&event=workflow_dispatch').then(function (res) { return res.json(); })
+      .then(function (data) { return (data.workflow_runs || [])[0] || null; });
+  }
+  function searchNow() {
+    if (!robot() || searching) return;
+    searching = true;
+    render();
+    var before = 0;
+    lastRun().then(function (run) {
+      before = run ? run.id : 0;
+      return github('/actions/workflows/buscar.yml/dispatches', { method: 'POST', body: JSON.stringify({ ref: 'main' }) });
+    }).then(function () {
+      var tries = 0;
+      function wait() {
+        tries += 1;
+        if (tries > 36) throw new Error('La búsqueda tarda más de lo normal. Toca Traer del robot en unos minutos.');
+        return pause().then(lastRun).then(function (run) {
+          if (!run || run.id === before || run.status !== 'completed') return wait();
+          if (run.conclusion !== 'success') throw new Error('La búsqueda falló. Revisa la clave y los créditos de Tavily.');
+        });
+      }
+      return wait();
+    }).then(function () { return sync(false); }).catch(problem).then(function () {
+      searching = false;
+      render();
+    });
+  }
+  function searchButton(cls) {
+    return button(searching ? 'Buscando...' : 'Buscar ahora', cls, searchNow, { disabled: searching });
   }
   function robotBox() {
     var r = robot();
@@ -493,18 +538,19 @@ var ICONS = {bunny:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     if (r) {
       return h('div', { class: 'panel box' },
         h('h2', { text: 'Robot conectado' }),
-        h('p', { class: 'sub', text: 'Lee ' + r.repo + ' cada vez que abres la página.' }),
+        h('p', { class: 'sub', text: 'Lee ' + r.repo + ' cada vez que abres la página. Cada búsqueda nueva gasta unos 10 de tus 1.000 créditos gratis del mes.' }),
         h('div', { class: 'row' },
-          button('Traer ahora', 'primary', function () { sync(false); }),
+          searchButton('primary'),
+          button('Traer lo último', 'ghost', function () { sync(false); }),
           button('Desconectar', 'ghost', function () { keep(ROBOT_KEY, null); render(); toast('Llave borrada de este navegador'); })));
     }
     var repo = h('input', { class: 'field', placeholder: 'usuario/repositorio', autocomplete: 'off' });
     var llave = h('input', { class: 'field', type: 'password', placeholder: 'github_pat_...', autocomplete: 'off' });
     return h('div', { class: 'panel box' },
       h('h2', { text: 'Conectar el robot' }),
-      h('p', { class: 'sub', text: 'Usa una llave de GitHub que solo pueda leer el repositorio del robot. Se guarda en este navegador.' }),
+      h('p', { class: 'sub', text: 'Usa una llave de GitHub limitada al repositorio del robot, con Contents de solo lectura y Actions de lectura y escritura. Se guarda en este navegador.' }),
       field('Repositorio del robot', repo),
-      field('Llave de solo lectura', llave),
+      field('Llave de GitHub', llave),
       h('div', { class: 'row' }, button('Conectar', 'primary', function () {
         var name = repo.value.trim(), key = llave.value.trim();
         if (!/^[\w.-]+\/[\w.-]+$/.test(name)) return toast('Escribe el repositorio como usuario/repositorio.');
@@ -690,7 +736,7 @@ var ICONS = {bunny:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     function refilter(key, value) { view[key] = value; view.page = 0; render(); }
     return [
       header('Pedidos', plural(posts.length, 'post guardado', 'posts guardados'), h('div', { class: 'row' },
-        robot() ? button('Traer del robot', 'ghost small', function () { sync(false); }) : null,
+        robot() ? searchButton('primary small') : null,
         button('Agregar post', 'primary small', function () { go('agregar'); }))),
       h('div', { class: 'filters' },
         h('input', { class: 'field', id: 'q', type: 'search', placeholder: 'Buscar en el texto', 'aria-label': 'Buscar en el texto', value: view.q,
